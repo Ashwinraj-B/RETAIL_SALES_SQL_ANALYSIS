@@ -1,0 +1,18 @@
+# Operating system / editor files
+Thumbs.db
+Desktop.ini
+.DS_Store
+.vscode/
+.idea/
+
+# Logs and local exports
+*.log
+*.bak
+*.tmp
+*.csv.tmp
+*.sqlplan
+
+# Secrets / local environment files
+.env
+.env.*
+!.env.example
