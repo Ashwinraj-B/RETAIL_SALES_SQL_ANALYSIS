@@ -15,10 +15,12 @@ The editor and the database engine are separate components. Installing SSMS or t
 For a least-privilege login, a server administrator can grant the bulk-operation permission once (replace the placeholder with the SQL Server login):
 
 ```sql
+-- Allow the specified login to run bulk imports.
+-- The CSV load requires this permission on the server.
 GRANT ADMINISTER BULK OPERATIONS TO [YourLogin];
 ```
 
-The login also needs `INSERT` permission on `dbo.stg_online_retail`. The login that creates and owns the project tables typically already has that permission. Microsoft documents the required bulk-load permissions in the [BULK INSERT security guidance](https://learn.microsoft.com/en-us/sql/t-sql/statements/bulk-insert-transact-sql?view=sql-server-ver17).
+The login also needs permissions to insert, delete and truncate project data and create or alter the project objects. The login that creates and owns the project tables typically already has that permission. Microsoft documents the required bulk-load permissions in the [BULK INSERT security guidance](https://learn.microsoft.com/en-us/sql/t-sql/statements/bulk-insert-transact-sql?view=sql-server-ver17).
 
 ## 2. Make the CSV available to SQL Server
 
@@ -44,6 +46,8 @@ For a named instance, grant access to the actual service account shown in SQL Se
 Open `SQL/02_import_and_clean_data.sql` and edit this declaration if the file is not at the default location:
 
 ```sql
+-- Set the CSV path as seen by SQL Server.
+-- The database engine needs this location to read the source file.
 DECLARE @csv_path NVARCHAR(4000) = N'C:\SQLData\online_retail.csv';
 ```
 
@@ -88,12 +92,28 @@ Ordinary VS Code query execution does not process SQLCMD `:r` include directives
 ## 5. Re-running the project
 
 - Script `01` is safe to rerun. It creates the database and missing project tables/indexes; it does not drop the database.
-- Script `02` refreshes raw and typed staging in separate transactions, then validates the source and rebuilds the relational tables in one transaction. If validation fails, the latest staging rows remain available for diagnostics while the previous complete relational dataset is preserved. If the relational rebuild fails, its transaction rolls back.
+- Script `02` refreshes raw and typed staging in separate transactions, then validates the source and rebuilds the relational tables in one transaction. Each staging table keeps its last committed rows. A nonblank invalid customer ID stops the load after raw staging commits, before typed staging is refreshed. The previous relational dataset is preserved on an import validation error. If the relational rebuild fails, its transaction rolls back.
 - Scripts `03` through `09` are checks, views, and analysis queries. They can be rerun as needed.
 
 Do not point the import script at an untrusted or unrelated CSV. Back up any project data that you want to preserve before reloading a different source file.
 
+### Check a completed load
+
+Run `sqlcmd -S localhost -E -C -b -i "SQL\09_final_validation.sql"` from the project root. Script `09` is read-only and raises an error on failed checks. It runs after the load commits, so a final validation error does not roll back the import.
+
+The default `@check_reference = 1` checks counts, totals and dates against the bundled CSV. For an intentionally different dataset, set this variable to `0` in script `09` to retain the integrity and reconciliation checks alone. Review the fixed date windows, invoice numbers and RFM reference date in scripts `05` and `08` as well.
+
 ## 6. Troubleshooting
+
+### Legacy stock-code collation (error 50009)
+
+All four `stock_code` columns must use `Latin1_General_100_BIN2`. Script `01` creates missing tables and preserves existing ones. To test a new installation alongside an older database, use a separate instance or replace `retail_sales_db` consistently in a working copy of all SQL scripts with an unused database name. Run the full pipeline there. Back up any populated legacy database before migrating its keys and related indexes.
+
+### Slow queries on a low-memory machine
+
+The import and larger analyses limit query parallelism and memory grants. They may use disk space in `tempdb`. Allow several minutes for the complete run. To review results after a successful import, run only the analysis or diagnostic script you need.
+
+
 
 ### `Cannot bulk load because the file could not be opened`
 
@@ -122,12 +142,16 @@ For a local development instance, `-C` or the client's **Trust server certificat
 ## 7. Useful connection checks
 
 ```sql
+-- Display the connected server, database, login and SQL Server version.
+-- These details help diagnose connection or version issues.
 SELECT
     @@SERVERNAME AS server_name,
     DB_NAME() AS current_database,
     SYSTEM_USER AS current_login,
     @@VERSION AS sql_server_version;
 
+-- List visible databases and their current states.
+-- This confirms whether the project database is online.
 SELECT name, state_desc
 FROM sys.databases
 ORDER BY name;

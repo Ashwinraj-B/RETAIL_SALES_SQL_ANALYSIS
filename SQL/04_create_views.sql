@@ -13,7 +13,13 @@
 
 USE retail_sales_db;
 GO
+-- Required for persisted computed columns and consistent SQLCMD/SSMS behavior.
+SET QUOTED_IDENTIFIER ON;
+SET ANSI_NULLS ON;
+GO
 
+-- Select positive merchandise sales and exclude flagged prices.
+-- This gives gross sales reports a consistent starting point.
 CREATE OR ALTER VIEW dbo.v_sales_lines
 AS
 SELECT
@@ -30,6 +36,8 @@ WHERE o.order_type = 'Sale'
   AND pe.item_id IS NULL;
 GO
 
+-- Select merchandise cancellations with positive unit prices.
+-- Keeping signed quantities lets cancellations reduce net sales.
 CREATE OR ALTER VIEW dbo.v_cancellation_lines
 AS
 SELECT
@@ -43,6 +51,8 @@ WHERE o.order_type = 'Cancellation'
   AND oi.unit_price > 0;
 GO
 
+-- Combine sales and cancellations with UNION ALL and label each line.
+-- This keeps repeated transactions and their signed values intact.
 CREATE OR ALTER VIEW dbo.v_net_lines
 AS
 SELECT
@@ -58,7 +68,8 @@ SELECT
 FROM dbo.v_cancellation_lines;
 GO
 
--- Reconciliation snapshot: net value = sales value + cancellation value.
+-- Count lines and sum values in each reporting view.
+-- Compare the results to check that sales plus cancellations equal net sales.
 SELECT 'v_sales_lines' AS view_name, COUNT_BIG(*) AS line_count,
        CONVERT(DECIMAL(18,2), SUM(line_total)) AS value_total
 FROM dbo.v_sales_lines
@@ -67,5 +78,6 @@ SELECT 'v_cancellation_lines', COUNT_BIG(*), CONVERT(DECIMAL(18,2), SUM(line_tot
 FROM dbo.v_cancellation_lines
 UNION ALL
 SELECT 'v_net_lines', COUNT_BIG(*), CONVERT(DECIMAL(18,2), SUM(line_total))
-FROM dbo.v_net_lines;
+FROM dbo.v_net_lines
+OPTION (MAXDOP 1, MAX_GRANT_PERCENT = 1);
 GO

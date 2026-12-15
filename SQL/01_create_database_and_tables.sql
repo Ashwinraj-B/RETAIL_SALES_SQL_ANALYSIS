@@ -12,6 +12,8 @@
 USE master;
 GO
 
+-- Create the project database only if it is missing.
+-- This preserves existing data when setup runs again.
 IF DB_ID(N'retail_sales_db') IS NULL
 BEGIN
     CREATE DATABASE retail_sales_db;
@@ -25,17 +27,21 @@ GO
 
 USE retail_sales_db;
 GO
+-- Required for persisted computed columns and consistent SQLCMD/SSMS behavior.
+SET QUOTED_IDENTIFIER ON;
+SET ANSI_NULLS ON;
+GO
 
 SET NOCOUNT ON;
 
--- 1. Raw landing table. Keep source values as text so one bad value does not
---    prevent the CSV from loading. Empty CSV fields are cleaned in script 02.
+-- Store all eight CSV fields as text.
+-- This keeps invalid source values available for inspection.
 IF OBJECT_ID(N'dbo.stg_online_retail', N'U') IS NULL
 BEGIN
     CREATE TABLE dbo.stg_online_retail
     (
         invoice_no   VARCHAR(20)   NULL,
-        stock_code   VARCHAR(20)   NULL,
+        stock_code   VARCHAR(20) COLLATE Latin1_General_100_BIN2 NULL,
         description  NVARCHAR(255) NULL,
         quantity     VARCHAR(30)   NULL,
         invoice_date VARCHAR(30)   NULL,
@@ -46,14 +52,14 @@ BEGIN
 END;
 GO
 
--- 2. Typed, deduplicated staging table. Nullable columns are intentional:
---    script 02 checks required values before loading the relational tables.
+-- Create a staging table for cleaned, distinct lines.
+-- Nullable fields let the import identify failed conversions.
 IF OBJECT_ID(N'dbo.stg_unique', N'U') IS NULL
 BEGIN
     CREATE TABLE dbo.stg_unique
     (
         invoice_no   VARCHAR(20)   NULL,
-        stock_code   VARCHAR(20)   NULL,
+        stock_code   VARCHAR(20) COLLATE Latin1_General_100_BIN2 NULL,
         description  NVARCHAR(255) NULL,
         quantity     INT           NULL,
         invoice_date DATETIME2(0)  NULL,
@@ -64,7 +70,8 @@ BEGIN
 END;
 GO
 
--- 3. Dimension tables
+-- Store one country for each registered customer ID.
+-- A unique key prevents duplicate customer matches in joins.
 IF OBJECT_ID(N'dbo.customers', N'U') IS NULL
 BEGIN
     CREATE TABLE dbo.customers
@@ -76,11 +83,13 @@ BEGIN
 END;
 GO
 
+-- Store one description and merchandise flag per case-sensitive stock code.
+-- Case sensitivity keeps codes like M and m distinct.
 IF OBJECT_ID(N'dbo.products', N'U') IS NULL
 BEGIN
     CREATE TABLE dbo.products
     (
-        stock_code  VARCHAR(20)   NOT NULL,
+        stock_code  VARCHAR(20) COLLATE Latin1_General_100_BIN2 NOT NULL,
         description NVARCHAR(255) NULL,
         is_product  BIT           NOT NULL,
         CONSTRAINT PK_products PRIMARY KEY CLUSTERED (stock_code),
@@ -89,7 +98,8 @@ BEGIN
 END;
 GO
 
--- 4. Fact tables
+-- Store the buyer, date, country and type once per invoice.
+-- This keeps invoice details consistent across all its lines.
 IF OBJECT_ID(N'dbo.orders', N'U') IS NULL
 BEGIN
     CREATE TABLE dbo.orders
@@ -108,13 +118,15 @@ BEGIN
 END;
 GO
 
+-- Store each item and calculate its value from quantity and unit price.
+-- A computed total keeps all reports on the same calculation.
 IF OBJECT_ID(N'dbo.order_items', N'U') IS NULL
 BEGIN
     CREATE TABLE dbo.order_items
     (
         item_id    INT IDENTITY(1,1) NOT NULL,
         invoice_no VARCHAR(20)       NOT NULL,
-        stock_code VARCHAR(20)       NOT NULL,
+        stock_code VARCHAR(20) COLLATE Latin1_General_100_BIN2 NOT NULL,
         quantity   INT               NOT NULL,
         unit_price DECIMAL(10,2)     NOT NULL,
         line_total AS CONVERT(DECIMAL(14,2), quantity * unit_price) PERSISTED,
@@ -127,7 +139,8 @@ BEGIN
 END;
 GO
 
--- Flags extreme positive-price outliers for review; rows remain in order_items.
+-- Store the average price and price ratio for each flagged line.
+-- This preserves the original transaction for review.
 IF OBJECT_ID(N'dbo.price_error_lines', N'U') IS NULL
 BEGIN
     CREATE TABLE dbo.price_error_lines
@@ -142,24 +155,35 @@ BEGIN
 END;
 GO
 
--- 5. Supporting indexes used by joins, date filters and customer analysis
+-- Index orders by customer ID.
+-- This helps SQL Server find a buyer's invoices during customer analysis.
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.orders') AND name = N'IX_orders_customer_id')
     CREATE INDEX IX_orders_customer_id ON dbo.orders (customer_id);
 GO
+-- Index orders by invoice date.
+-- This helps date filters locate orders within a reporting period.
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.orders') AND name = N'IX_orders_invoice_date')
     CREATE INDEX IX_orders_invoice_date ON dbo.orders (invoice_date);
 GO
+-- Index orders by country.
+-- This helps regional reports find invoices for a specific market.
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.orders') AND name = N'IX_orders_country')
     CREATE INDEX IX_orders_country ON dbo.orders (country);
 GO
+-- Index order lines by invoice number.
+-- This helps joins retrieve every item in a basket.
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.order_items') AND name = N'IX_order_items_invoice_no')
     CREATE INDEX IX_order_items_invoice_no ON dbo.order_items (invoice_no);
 GO
+-- Index order lines by stock code.
+-- This helps product reports find all transactions for a code.
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.order_items') AND name = N'IX_order_items_stock_code')
     CREATE INDEX IX_order_items_stock_code ON dbo.order_items (stock_code);
 GO
 
 PRINT 'Schema is ready. Next, execute SQL/02_import_and_clean_data.sql.';
+-- List all tables in the dbo schema.
+-- Check that the seven project tables exist before importing the CSV.
 SELECT name AS table_name
 FROM sys.tables
 WHERE schema_id = SCHEMA_ID(N'dbo')

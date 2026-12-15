@@ -71,7 +71,7 @@ online_retail.csv
 
 1. Microsoft SQL Server 2017 or later on Windows (SQL Server 2025 is the documented target). The import uses UTF-8 `CODEPAGE = '65001'`; see the platform note below before using SQL Server on Linux.
 2. A login allowed to create a database and project tables, plus `INSERT` and `ADMINISTER BULK OPERATIONS` permissions for the CSV load (or an appropriately privileged administrative role).
-3. SQL Server Management Studio (SSMS), or Visual Studio Code with Microsoft's SQL Server (`mssql`) extension.
+3. The `sqlcmd` utility for the terminal runner, SQL Server Management Studio (SSMS), or VS Code with the `mssql` extension.
 4. The supplied `DATA/online_retail.csv` file.
 5. Read access for the effective SQL Server-side security identity used by `BULK INSERT` to the CSV path (see below).
 
@@ -86,28 +86,24 @@ C:\SQLData\online_retail.csv
 Open `SQL/02_import_and_clean_data.sql` and edit `@csv_path` if you use another location:
 
 ```sql
+-- Set the CSV path as seen by SQL Server.
+-- The database engine needs this location to read the source file.
 DECLARE @csv_path NVARCHAR(4000) = N'C:\SQLData\online_retail.csv';
 ```
 
-**Important:** `BULK INSERT` reads the file from the SQL Server host using the Database Engine service account. Grant that service identity read permission to the folder. The client computer and SQL Server host are separate: the file must be visible to the SQL Server host. With SQL Server authentication, the Database Engine process account reads it; with Windows authentication, the Windows security context and any delegation requirements affect file access. The executing SQL principal also needs `INSERT` on the staging table and `ADMINISTER BULK OPERATIONS` for the bulk load. This project is documented for Windows SQL Server. SQL Server on Linux has version-specific bulk-import restrictions: Microsoft documents that `CODEPAGE` is unsupported on SQL Server 2017 for Linux and that SQL Server 2019 for Linux only supports `CODEPAGE = 'RAW'`. See [`docs/SETUP_GUIDE.md`](docs/SETUP_GUIDE.md) and the [Microsoft `BULK INSERT` documentation](https://learn.microsoft.com/en-us/sql/t-sql/statements/bulk-insert-transact-sql?view=sql-server-ver17) before using a Linux instance.
+**File access** depends on the identity reading the CSV on the SQL Server host. With SQL Server authentication, the Database Engine process account reads it; with Windows authentication, the Windows security context and any delegation requirements affect file access. The executing SQL principal also needs `INSERT` on the staging table and `ADMINISTER BULK OPERATIONS` for the bulk load. This project is documented for Windows SQL Server. SQL Server on Linux has version-specific bulk-import restrictions: Microsoft documents that `CODEPAGE` is unsupported on SQL Server 2017 for Linux and that SQL Server 2019 for Linux only supports `CODEPAGE = 'RAW'`. See [`docs/SETUP_GUIDE.md`](docs/SETUP_GUIDE.md) and the [Microsoft `BULK INSERT` documentation](https://learn.microsoft.com/en-us/sql/t-sql/statements/bulk-insert-transact-sql?view=sql-server-ver17) before using a Linux instance.
 
 ### Step 2 — Run the project
 
-**Recommended — SSMS SQLCMD mode**
+**Terminal with SQL Server command-line tools**
 
-1. Open `SQL/00_run_all.sql` in SSMS.
-2. Enable **Query → SQLCMD Mode**.
-3. Execute the file and inspect the Messages and Results tabs.
-
-**Terminal — `sqlcmd`**
-
-Run from the project root:
+From the project root, run the following command. Script `02` replaces the project data in `retail_sales_db`. Use script `09` alone to verify an existing load.
 
 ```powershell
 sqlcmd -S localhost -E -C -b -i "SQL\00_run_all.sql"
 ```
 
-Change `localhost` to your SQL Server host or named instance (for example, `localhost\SQLEXPRESS`).
+Change `localhost` to your SQL Server host or named instance if needed. The runner resolves its `:r` paths relative to the working directory. In SSMS, use SQLCMD mode with absolute include paths or run the scripts individually.
 
 **VS Code — run individually**
 
@@ -115,9 +111,9 @@ The standard VS Code `mssql` Execute Query command does not interpret SQLCMD `:r
 
 ### Step 3 — Confirm success
 
-The final script, `SQL/09_final_validation.sql`, reports table counts, view definitions, referential-integrity checks, gross/cancellation/net reconciliation, invoice types, top countries and date coverage.
+The final script, `SQL/09_final_validation.sql`, reports table counts, view names, referential-integrity checks, gross/cancellation/net reconciliation, invoice types, top countries and date coverage.
 
-For the supplied CSV, the core load should match the reference profile below. The SQL scripts are the source of truth; inspect the database results and error messages rather than relying only on a successful-looking editor state.
+For the supplied CSV, the core load should match the reference profile below. Look for `PASS - all enabled validation checks succeeded.` A failed check raises a SQL error and stops the runner.
 
 ## Expected source-data profile
 
@@ -136,7 +132,7 @@ For the supplied CSV, the core load should match the reference profile below. Th
 | Countries | 38 |
 | Data period | 1 Dec 2010 – 9 Dec 2011 |
 
-The `products` table intentionally contains all stock codes. The `is_product` flag separates merchandise from postage, fees, discounts, vouchers and other non-merchandise transaction codes. The classification rule uses the first five characters of the stock code and is a practical heuristic.
+The `products` table keeps all stock codes. The `is_product` flag identifies likely merchandise using a stock-code rule. Codes beginning with five digits count as merchandise. This rule includes some gift vouchers, such as stock code `22016`. Stock codes use case-sensitive comparisons throughout the pipeline. A case-insensitive comparison would combine 4,070 codes into 3,958.
 
 ## Database design
 
@@ -155,7 +151,7 @@ The `products` table intentionally contains all stock codes. The `is_product` fl
 | View | Definition |
 |---|---|
 | `dbo.v_sales_lines` | Positive-quantity, positive-price merchandise lines on ordinary sale invoices, excluding flagged price outliers. |
-| `dbo.v_cancellation_lines` | Merchandise lines from cancellation invoices. The source quantity and line value are normally negative. |
+| `dbo.v_cancellation_lines` | Merchandise lines with a positive unit price from cancellation invoices. The source quantity and line value are normally negative. |
 | `dbo.v_net_lines` | `UNION ALL` of sales and cancellation lines; net value is sales plus cancellation values. |
 
 Adjustment invoices (`A` prefix), zero-price rows, non-merchandise codes and flagged outliers remain in the base tables but are excluded from the primary sales views. This makes the reporting rules explicit and leaves the source transactions available for audit.
@@ -171,7 +167,7 @@ Adjustment invoices (`A` prefix), zero-price rows, non-merchandise codes and fla
 
 ## Methodology and assumptions
 
-1. **Duplicates:** exact duplicate rows are removed after trimming text and converting values to their intended types. The raw staging table is kept unchanged for traceability.
+1. **Duplicates:** the import removes repeated rows after trimming text and converting the eight source fields to their target types. Unit prices are rounded to pennies. Four non-merchandise lines priced at ?0.001 become ?0.00 in typed staging. The raw staging table is kept unchanged for traceability.
 2. **Customers:** rows with a blank `CustomerID` are treated as guest/unknown customer transactions. One country is retained per registered customer: the country from the most recently dated source row.
 3. **Products:** one description is retained per stock code using the most frequently occurring nonblank description. Stock-code classification is a documented heuristic, not an externally verified product catalogue.
 4. **Orders:** invoice numbers beginning with `C` are cancellations; invoice numbers beginning with `A` are adjustments; other invoices are sales. The earliest timestamp is used when an invoice contains more than one timestamp. The load rejects invoices whose lines disagree on customer ID (including a mix of NULL and non-NULL IDs) or country.
@@ -212,18 +208,32 @@ RETAIL_SALES_SQL_ANALYSIS/
 ## Re-running and data safety
 
 - `SQL/01_create_database_and_tables.sql` is safe to rerun: it creates the project database and any missing project tables/indexes. It does **not** drop the database.
-- `SQL/02_import_and_clean_data.sql` refreshes raw and typed staging, validates the source, and then rebuilds the customer/product/order tables in one transaction. If validation fails, the latest staging data remains available for diagnosis and the previous relational dataset is preserved. If the relational rebuild fails, that rebuild is rolled back.
+- `SQL/02_import_and_clean_data.sql` refreshes raw and typed staging, validates the source, and then rebuilds the customer/product/order tables in one transaction. If import validation fails, inspect the last committed version of each staging table. The previous relational dataset is preserved. If the relational rebuild fails, that rebuild is rolled back.
 - Back up project data before changing the CSV path to a different source file or reloading data you need to preserve.
 
 ## Validation status and results
 
-The supplied CSV was programmatically checked for its header, column count, row count, quoting/row integrity, date values and numeric conversions. The SQL scripts were reviewed and cross-checked against the source profile. A SQL Server Database Engine was not available in the packaging environment, so this delivery does not claim that the scripts were executed end-to-end against a live SQL Server instance. Run the project using the setup guide, then use `SQL/09_final_validation.sql` as the database-side acceptance check.
+**Verified on 15 December 2026** with SQL Server 2025 on Windows. The full `sqlcmd` run and both diagnostic scripts completed successfully. The database contained zero invalid required fields, zero orphaned records and a ?0.00 reconciliation difference. All 13 monthly net totals matched an independent calculation from the CSV.
 
-`RESULTS/` contains saved result tables for selected queries. The original snapshots were captured from a MySQL/MariaDB edition that is not included in this ZIP. They are useful as examples, but they have not been independently regenerated by executing the current SQL Server scripts. Use fresh SQL Server results as the authoritative output. Details are in [`RESULTS/README.md`](RESULTS/README.md).
+The [saved reports](RESULTS/README.md) cover all 71 numbered questions in scripts `03` and `05` through `08`. The reference amounts below come from an independent calculation using the CSV, normalized transaction lines and the merchandise rules above.
+
+| Measure | Lines | Value in GBP |
+|---|---:|---:|
+| Gross merchandise sales | 522,502 | ?10,207,201.37 |
+| Cancellations | 8,668 | ??475,901.16 |
+| Net sales | 531,170 | ?9,731,300.21 |
+
+To check the existing database without reloading the file, run this from the project root.
+
+```powershell
+sqlcmd -S localhost -E -C -b -i "SQL\09_final_validation.sql"
+```
+
+Validation checks row counts, required fields, joins, date coverage, and both the number and value of sales and cancellations. It checks the supplied file's reference values by default. For another dataset, see the [setup guide](docs/SETUP_GUIDE.md).
 
 ## Troubleshooting
 
-- **Bulk-load file error:** verify the path from the SQL Server host and grant the Database Engine service account read access.
+- **Bulk-load file error:** check the path and file permissions for the identity performing the import on the server.
 - **Invalid conversion error:** inspect `dbo.stg_online_retail` and run `SQL/diagnostics/01_import_diagnostics.sql`.
 - **SQLCMD directive error:** run `00_run_all.sql` in SSMS SQLCMD mode or with `sqlcmd`; in VS Code, run the numbered scripts separately.
 - **Different row counts:** confirm that the supplied CSV was used and compare the import summary with the reference source-data profile above.

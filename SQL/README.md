@@ -22,6 +22,8 @@ All numbered scripts use Microsoft SQL Server T-SQL. The documented execution ta
 Edit the `@csv_path` variable near the top of `02_import_and_clean_data.sql`:
 
 ```sql
+-- Set the CSV path as seen by SQL Server.
+-- The database engine needs this location to read the source file.
 DECLARE @csv_path NVARCHAR(4000) = N'C:\SQLData\online_retail.csv';
 ```
 
@@ -33,14 +35,14 @@ DECLARE @csv_path NVARCHAR(4000) = N'C:\SQLData\online_retail.csv';
 - **Terminal:** from the project root, run `sqlcmd -S localhost -E -C -b -i "SQL\00_run_all.sql"`.
 - **VS Code:** execute scripts `01` through `09` individually. The normal `mssql` Execute Query command does not process SQLCMD `:r` directives.
 
-Raw and typed staging remain available after a validation failure for diagnosis. If the final relational rebuild fails, that transaction rolls back and preserves the previously committed relational data. The runner stops at the first SQL error. Check the Messages pane and the final validation output; do not treat a query window opening as proof that the data loaded successfully.
+Each staging table retains its last committed load. For example, a malformed customer ID stops the import before typed staging is refreshed. If the final relational rebuild fails, that transaction rolls back and preserves the previously committed relational data. The runner stops at the first SQL error. Check the Messages pane and the final validation output; do not treat a query window opening as proof that the data loaded successfully.
 
 ## Data model
 
 - `stg_online_retail`: raw CSV values as text.
 - `stg_unique`: typed and deduplicated transaction lines.
 - `customers`: one row per non-NULL customer ID; latest observed country retained.
-- `products`: one row per stock code, including non-merchandise codes; common description retained.
+- `products`: one row per case-sensitive stock code, including non-merchandise codes; common description retained.
 - `orders`: one row per invoice; cancellation and adjustment invoice types are identified by prefix.
 - `order_items`: transaction line facts; `line_total` is a persisted computed column.
 - `price_error_lines`: audit flags for extreme positive-price product lines; original fact rows remain unchanged.
@@ -66,7 +68,9 @@ Raw and typed staging remain available after a validation failure for diagnosis.
 | `order_items` | 536,641 |
 | `price_error_lines` | 2 |
 
-These are reference counts for the project CSV, not constraints for every possible replacement file.
+Script `09` compares actual counts and sales values to the supplied CSV. On success it prints `PASS - all enabled validation checks succeeded.` A failed check raises an error. The checks run after the load commits. To use another dataset, review the reference settings and date-specific queries in the [setup guide](../docs/SETUP_GUIDE.md).
+
+Stock-code columns use `Latin1_General_100_BIN2` to preserve case. Larger joins and aggregations use `MAXDOP 1` and `MAX_GRANT_PERCENT = 1` to limit memory requests on small SQL Server installations. These options apply only to the individual statements. They can increase temporary disk activity.
 
 ## Diagnostics
 
